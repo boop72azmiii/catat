@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-title" content="Pengeluaran">
+<title>Catat Pengeluaran</title>
+<style>
+/* satu kolom ala struk: total, kategori, impor, daftar */
+:root{--bg:#eef3f1;--card:#fff;--fg:#14231f;--mute:#586b65;--line:#d3dfdb;--acc:#0b6e5a;--on:#fff;--warn:#9a4b00}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1614;--card:#17221f;--fg:#e6efec;--mute:#9bb0a9;--line:#2a3a35;--acc:#4cc3a6;--on:#06231c;--warn:#f0a860;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e1614;--card:#17221f;--fg:#e6efec;--mute:#9bb0a9;--line:#2a3a35;--acc:#4cc3a6;--on:#06231c;--warn:#f0a860;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+main{max-width:560px;margin:auto;padding-block:20px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:14px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;min-width:0}
+h1{font-size:18px;margin:0}h2{font-size:14px;margin:0 0 8px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.between{justify-content:space-between}
+.total{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums}
+.mute{color:var(--mute);font-size:13px}.warn{color:var(--warn);font-size:13px}
+button,input,select,textarea{font:inherit;font-size:16px;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px;max-width:100%;box-sizing:border-box}
+button{cursor:pointer}button.pri{background:var(--acc);color:var(--on);border-color:var(--acc);font-weight:600}
+button:disabled{opacity:.5}textarea{width:100%;min-height:80px}
+.bar{height:6px;border-radius:3px;background:var(--acc);margin:3px 0 8px}
+.tx{border-top:1px dashed var(--line);padding:10px 0;display:flex;flex-direction:column;gap:4px;overflow-wrap:anywhere}
+.amt{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+</style>
+<style>:root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);background:var(--bg)}body{margin:0}[hidden]{display:none!important}</style>
+</head><body>
+<main>
+<h1>Catat Pengeluaran</h1>
+<div id="status" class="warn" role="status">Memuat data…</div>
+<section>
+ <div class="row between"><button id="prev" aria-label="Bulan sebelumnya">‹</button><strong id="month"></strong><button id="next" aria-label="Bulan berikutnya">›</button></div>
+ <div class="total" id="total">Rp0</div><div class="mute" id="count"></div>
+</section>
+<section><h2>Per kategori</h2><div id="cats"></div></section>
+<section>
+ <h2>Impor dari iPhone</h2>
+ <p class="mute">Pilih file pengeluaran.txt dari app File, atau tempel isinya. Baris yang sama tidak dicatat dua kali.</p>
+ <div class="row"><input type="file" id="file" accept=".txt,text/plain"></div>
+ <textarea id="paste" placeholder="2026-12-08 12:30 | GoPay | Pembayaran berhasil | Kamu bayar Rp25.000 ke Warung Bu Ani"></textarea>
+ <div class="row"><button class="pri" id="import" disabled>Impor teks</button></div>
+ <div class="mute" id="result" role="status"></div>
+</section>
+<section>
+ <h2>Tambah manual (tunai)</h2>
+ <form id="manual" class="row">
+  <input id="mdesc" placeholder="Keterangan" required>
+  <input id="mamt" inputmode="numeric" placeholder="Nominal" required>
+  <button class="pri" id="madd" disabled>Tambah</button>
+ </form>
+</section>
+<section>
+ <div class="row between"><h2>Transaksi</h2><button id="csv" hidden>Unduh CSV</button></div>
+ <div id="list"></div>
+</section>
+</main>
+<script>
+const CATS={"Makan & minum":/warung|resto|kopi|coffee|cafe|kafe|bakso|ayam|nasi|gofood|grabfood|shopeefood|mcd|kfc|makan/i,"Transportasi":/goride|gocar|grabbike|grabcar|gojek|pertamina|spbu|bensin|parkir|tol|maxim|tiket/i,"Belanja":/indomaret|alfamart|alfamidi|tokopedia|shopee|lazada|supermarket|mart|toko/i,"Tagihan":/pln|listrik|pulsa|paket data|internet|indihome|pdam|bpjs|netflix|spotify|cicilan/i,"Kesehatan":/apotek|klinik|rumah sakit|dokter/i,"Lainnya":null};
+const SKIP=/otp|kode verifikasi|diterima|menerima|dana masuk|uang masuk|refund|pengembalian|cashback|top ?up|isi saldo|promo|diskon|voucher|gagal|ditolak/i;
+const category=t=>Object.keys(CATS).find(k=>CATS[k]&&CATS[k].test(t))||"Lainnya";
+const amount=t=>{const m=t.match(/(?:\bRp|\bIDR)\.?\s*(\d[\d.,]*)/i);if(!m)return 0;return Number(m[1].replace(/[.,]+$/,"").replace(/[.,]\d{1,2}$/,"").replace(/\D/g,""))};
+const pad=n=>String(n).padStart(2,"0");
+const stamp=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+function parse(text,now){
+ const recs=[];let cur=null;
+ for(const line of text.split(/\r?\n/)){
+  const m=line.match(/^\s*(\d{4}-(?:0[1-9]|1[0-2])-\d{2}(?: \d{2}[:.]\d{2})?)\s*\|(.*)$/);
+  if(m){cur={date:m[1],text:m[2].trim()};recs.push(cur)}
+  else if(line.trim()){if(cur)cur.text+=" "+line.trim();else recs.push({date:stamp(now),text:line.trim(),loose:true})}
+ }
+ const ok=[],skipped=[];
+ for(const r of recs){const a=amount(r.text);
+  if(!a||SKIP.test(r.text))skipped.push(r.text);
+  else ok.push({id:(r.loose?r.date.slice(0,10):r.date)+"#"+r.text,date:r.date,text:r.text,amt:a,cat:category(r.text)})}
+ return{ok,skipped};
+}
+const $=id=>document.getElementById(id);
+const rp=n=>"Rp"+n.toLocaleString("id-ID");
+const el=(tag,txt,cls)=>{const e=document.createElement(tag);if(txt!=null)e.textContent=txt;if(cls)e.className=cls;return e};
+let months={},view=stamp(new Date()).slice(0,7),col=null,ready=false,chain=Promise.resolve(),downloads=null;
+function render(){
+ const items=[...(months[view]||[])].sort((a,b)=>b.date.localeCompare(a.date));
+ const [y,m]=view.split("-");
+ $("month").textContent=new Date(y,m-1).toLocaleDateString("id-ID",{month:"long",year:"numeric"});
+ const total=items.reduce((s,t)=>s+t.amt,0);
+ $("total").textContent=rp(total);$("count").textContent=items.length+" transaksi";
+ const sums={};items.forEach(t=>sums[t.cat]=(sums[t.cat]||0)+t.amt);
+ $("cats").replaceChildren(...Object.entries(sums).sort((a,b)=>b[1]-a[1]).flatMap(([k,v])=>{
+  const r=el("div",null,"row between");r.append(el("span",k),el("span",rp(v),"amt"));
+  const b=el("div",null,"bar");b.style.width=(v/total*100)+"%";return[r,b]}));
+ if(!items.length)$("cats").append(el("div","Belum ada data bulan ini.","mute"));
+ $("list").replaceChildren(...items.map(t=>{
+  const box=el("div",null,"tx"),top=el("div",null,"row between");
+  top.append(el("span",t.date,"mute"),el("span",rp(t.amt),"amt"));
+  const act=el("div",null,"row between"),sel=el("select"),del=el("button","Hapus");
+  sel.setAttribute("aria-label","Kategori");
+  Object.keys(CATS).forEach(k=>sel.append(new Option(k,k,false,k===t.cat)));
+  sel.onchange=()=>change(view,list=>list.map(x=>x.id===t.id?{...x,cat:sel.value}:x));
+  del.onclick=()=>{if(del.dataset.sure)change(view,list=>list.filter(x=>x.id!==t.id));else{del.dataset.sure=1;del.textContent="Yakin hapus?"}};
+  act.append(sel,del);box.append(top,el("div",t.text),act);return box}));
+ if(!items.length)$("list").append(el("div","Impor file atau tambah manual untuk mengisi daftar.","mute"));
+ $("csv").hidden=!downloads||!items.length;
+}
+function change(key,fn){
+ if(!ready)return;
+ months[key]=fn(months[key]||[]);render();
+ const items=months[key];
+ chain=chain.then(()=>col?col.doc(key).set({items}):localStorage.setItem("catat",JSON.stringify(months)))
+  .catch(()=>{$("status").textContent="Perubahan terakhir gagal disimpan. Muat ulang halaman lalu coba lagi."});
+}
+function add(list){
+ let n=0,last=null;
+ for(const t of list){const k=t.date.slice(0,7);if((months[k]||[]).some(x=>x.id===t.id))continue;change(k,l=>[...l,t]);n++;last=k}
+ if(last){view=last;render()}
+ return n;
+}
+function run(text){
+ if(!ready)return;
+ const{ok,skipped}=parse(text,new Date()),n=add(ok);
+ $("result").textContent=`${n} dicatat, ${ok.length-n} sudah ada, ${skipped.length} dilewati (tanpa nominal, pemasukan, top up, atau promo).`+(skipped.length?" Dilewati: "+skipped.slice(0,3).join(" / "):"");
+}
+$("import").onclick=()=>run($("paste").value);
+$("file").onchange=async e=>{const f=e.target.files[0];if(f)run(await f.text());e.target.value=""};
+$("manual").onsubmit=e=>{e.preventDefault();const a=Number($("mamt").value.replace(/\D/g,""));const d=$("mdesc").value.trim();if(!ready||!a||!d)return;const now=new Date();add([{id:"m"+now.getTime(),date:stamp(now),text:d,amt:a,cat:category(d)}]);e.target.reset()};
+const shift=n=>{const[y,m]=view.split("-");view=stamp(new Date(y,m-1+n,1)).slice(0,7);render()};
+$("prev").onclick=()=>shift(-1);$("next").onclick=()=>shift(1);
+$("csv").onclick=()=>{const q=s=>'"'+String(s).replace(/^([=+\-@])/,"'$1").replace(/"/g,'""')+'"';
+ const rows=[["tanggal","keterangan","kategori","nominal"],...(months[view]||[]).map(t=>[t.date,t.text,t.cat,t.amt])];
+ downloads.save({filename:`pengeluaran-${view}.csv`,data:rows.map(r=>r.map(q).join(",")).join("\n")}).catch(()=>{})};
+function open_(){ready=true;$("import").disabled=$("madd").disabled=false;render()}
+function local(){try{months=JSON.parse(localStorage.getItem("catat"))||{}}catch{}$("status").textContent="Data tersimpan hanya di iPhone ini.";open_()}
+async function start(){
+ render();
+ if(!window.claude){downloads={save:async({filename,data})=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([data],{type:"text/csv"}));a.download=filename;a.click()}};return local()}
+ claude.use("downloads").then(d=>{downloads=d;render()});
+ const[db,user]=await Promise.all([claude.use("db"),claude.use("user")]);
+ const uid=db&&user?await user.id():null;
+ if(!uid)return local();
+ col=db.collection("data/users/"+uid);
+ const timer=setTimeout(()=>{$("status").textContent="Data belum termuat. Periksa koneksi internet."},10000);
+ col.onSnapshot(s=>{
+  if(!ready&&s.metadata&&s.metadata.fromCache)return;
+  const next={};s.docs.forEach(d=>next[d.id]=[...(d.data().items||[])]);
+  months=next;clearTimeout(timer);$("status").textContent="";open_();
+ },()=>{clearTimeout(timer);$("status").textContent="Data tidak bisa dimuat. Muat ulang halaman."});
+}
+start();
+</script>
+
+</body></html>
